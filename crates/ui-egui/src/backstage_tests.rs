@@ -668,3 +668,87 @@ fn a_host_save_of_a_legacy_ppt_is_save_as_pptx() {
     let copies: Vec<(String, bool)> = got.borrow().iter().map(|(n, s, _)| (n.clone(), *s)).collect();
     assert_eq!(copies, vec![("Plan.deckcraft".to_string(), true)]);
 }
+
+type Handed = Rc<RefCell<Vec<(String, Vec<u8>, bool)>>>;
+
+/// The app in a host page that opened `name` from `bytes` (as `craft:open` does), then edited; what Save hands to the host
+/// is recorded with its bytes.
+fn host_opened(name: &str, bytes: &[u8]) -> (SlideApp, Handed) {
+    let handed: Handed = Default::default();
+    let sink = handed.clone();
+    let services = Services {
+        host_save: Some(Box::new(move |n: &str, b: &[u8], save_as: bool| {
+            sink.borrow_mut().push((n.to_string(), b.to_vec(), save_as));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = SlideApp::new(Session::new(), services);
+    assert!(app.host_export(name, false).is_err(), "nothing is open yet");
+    app.session.execute("file.openBytes", &json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(bytes)})).unwrap();
+    let uid = app.session.active().unwrap().uid;
+    app.host_doc = Some((uid, name.into()));
+    app.run("slide.new", json!({})).unwrap();
+    assert!(app.session.active().unwrap().is_dirty());
+    (app, handed)
+}
+
+/// What an export must leave as it was: the very same presentation, its saved state, its history, the status line.
+fn export_state(app: &SlideApp) -> (std::sync::Arc<deckcraft_engine::model::Presentation>, std::sync::Arc<deckcraft_engine::model::Presentation>, usize, Option<String>) {
+    let d = app.session.active().unwrap();
+    (d.doc.clone(), d.saved_doc.clone(), d.history.undo.len(), app.status.as_ref().map(|(s, _)| s.clone()))
+}
+
+fn unchanged(before: &(std::sync::Arc<deckcraft_engine::model::Presentation>, std::sync::Arc<deckcraft_engine::model::Presentation>, usize, Option<String>), app: &SlideApp) -> bool {
+    let now = export_state(app);
+    std::sync::Arc::ptr_eq(&before.0, &now.0) && std::sync::Arc::ptr_eq(&before.1, &now.1) && (before.2, &before.3) == (now.2, &now.3)
+}
+
+/// The host's ask for the bytes (`craft:export`) of a .pptx or .odp is the bytes the person's Save then hands over, under the
+/// opened name, with no loss; and it is never a save: the presentation is the very same, unsaved, and nothing is handed over.
+#[test]
+fn an_export_for_the_host_is_the_bytes_of_a_save_and_leaves_the_presentation_unsaved_and_unchanged() {
+    let deck = Session::with_new();
+    let doc = &deck.active().unwrap().doc;
+    for (name, format) in [("Plan.pptx", "pptx"), ("Plan.odp", "odp")] {
+        let (mut app, handed) = host_opened(name, &deckcraft_engine::cmd::file::save_bytes(doc, format).unwrap());
+        assert!(app.host_export("Other.pptx", false).is_err(), "{name}: only the host's own file is exported");
+        let before = export_state(&app);
+        let export = app.host_export(name, false).unwrap();
+        assert_eq!(app.host_export(name, true).unwrap(), export, "{name}: keeping the original is the same answer");
+        assert!(unchanged(&before, &app), "{name}: an export changes nothing");
+        assert!(app.session.active().unwrap().is_dirty(), "{name}: an export is not a save: the work is still unsaved");
+        assert!(handed.borrow().is_empty(), "{name}: nothing went to the host's save");
+        assert_eq!((export.name.as_str(), export.losses.len()), (name, 0));
+        let back = deckcraft_engine::cmd::file::open_presentation(name, &export.bytes).unwrap();
+        assert_eq!(back.slides.len(), app.session.active().unwrap().doc.slides.len(), "{name}: the export reads back as the deck");
+        app.save();
+        assert_eq!(handed.borrow().as_slice(), &[(name.to_string(), export.bytes.clone(), false)], "{name}: Save hands over those bytes");
+    }
+}
+
+/// A presentation read from a .ppt has no writer: the export is its .pptx twin, the name and bytes its Save hands over beside
+/// it, with the loss said and what the import read; an ask to keep the original format is refused.
+#[test]
+fn an_export_of_an_imported_ppt_is_its_pptx_twin_with_the_loss_said() {
+    let (mut app, handed) = host_opened("Plan.ppt", LEGACY_PLAN);
+    let before = export_state(&app);
+    let export = app.host_export("Plan.ppt", false).unwrap();
+    assert_eq!(export.name, "Plan.pptx");
+    assert_eq!(
+        export.losses,
+        [
+            "Slides has no writer for .ppt, so it cannot keep the file in its older format",
+            "Plan.ppt is an older PowerPoint file: its slide text and speaker notes were read; pictures, drawings and formatting were not.",
+        ]
+    );
+    assert!(app.host_export("Plan.ppt", true).is_err(), "there is no writer for the original format");
+    assert!(unchanged(&before, &app), "an export changes nothing");
+    assert!(handed.borrow().is_empty());
+    app.save();
+    assert_eq!(handed.borrow().as_slice(), &[("Plan.pptx".to_string(), export.bytes.clone(), true)], "Save hands over the twin's bytes");
+    // Saved, the host's file is still the .ppt, and its export is still the twin with its losses.
+    app.run("slide.new", json!({})).unwrap();
+    let again = app.host_export("Plan.ppt", false).unwrap();
+    assert_eq!((again.name.as_str(), again.losses.len()), ("Plan.pptx", 2));
+}

@@ -390,11 +390,15 @@ fn open_bytes(s: &mut Session, p: &Value) -> Result<Value> {
 fn mark_legacy(s: &mut Session, path: &str) -> Result<()> {
     let st = s.doc_mut()?;
     st.legacy_source = Some(path.to_string());
-    let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
-    s.ui_requests.push(crate::UiRequest::Message {
-        text: format!("{name} is an older PowerPoint file: its slide text and speaker notes were read; pictures, drawings and formatting were not."),
-    });
+    s.ui_requests.push(crate::UiRequest::Message { text: legacy_read_note(path) });
     Ok(())
+}
+
+/// What Slides reads from the PowerPoint 97-2003 file `path`, and what it does not: told when it opens, and what the file
+/// loses in its .pptx twin.
+pub fn legacy_read_note(path: &str) -> String {
+    let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+    format!("{name} is an older PowerPoint file: its slide text and speaker notes were read; pictures, drawings and formatting were not.")
 }
 
 /// Tell the user which pictures, media and slides a damaged file lost, and mark the copy repaired.

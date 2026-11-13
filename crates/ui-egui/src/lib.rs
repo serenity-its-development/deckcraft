@@ -145,6 +145,26 @@ fn purpose_of(purpose: &str) -> FilePurpose {
     }
 }
 
+/// [`SlideApp::host_export`]: the file name the bytes are in, the bytes, and what the host's file loses in them.
+#[derive(Debug, PartialEq)]
+pub struct HostExport {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub losses: Vec<String>,
+}
+
+/// The format a save through the host writes for the file `name`: its own (`.odp`, `.potx`, `.ppsx`, `.deckcraft`), else
+/// `.pptx`.
+fn host_format(name: &str) -> &'static str {
+    match std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("potx") => "potx",
+        Some("ppsx") => "ppsx",
+        Some("odp") => "odp",
+        Some("deckcraft") => "deckcraft",
+        _ => "pptx",
+    }
+}
+
 fn is_presentation_name(lower: &str) -> bool {
     lower.ends_with(".deckcraft")
         || lower.ends_with(".slidecraft")
@@ -1584,6 +1604,37 @@ impl SlideApp {
 
     /// OneOS host bridge: save the active presentation through the host. The presentation the host opened goes back as a new
     /// version of that file in its own format; anything else is a copy (`.pptx`). `false` when there is no host to take it.
+    /// The answer to the host's ask for the bytes of its file `opened` (`craft:export`: auto-save, save on close): what the
+    /// person's plain Save of it would hand over ([`Self::host_save_active`]), taken as the presentation stands. The
+    /// presentation is only read (`&self`): nothing is committed or marked saved, so it keeps its unsaved state, and nothing
+    /// is shown. A presentation read from a PowerPoint 97-2003 file has no writer, so the answer is its .pptx twin
+    /// (`<stem>.pptx`, the name and bytes its Save writes beside it, files/973, 975) with the loss said, and what its import
+    /// says it read; `keep_original` asks for the file's own format, which such a file cannot have, so it is refused.
+    pub fn host_export(&self, opened: &str, keep_original: bool) -> Result<HostExport, String> {
+        let d = match &self.host_doc {
+            Some((uid, name)) if name == opened => self.session.documents().iter().find(|d| d.uid == *uid),
+            _ => None,
+        }
+        .ok_or_else(|| format!("no open presentation is {opened}"))?;
+        let ext = std::path::Path::new(opened).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let (name, losses) = if deckcraft_engine::cmd::file::is_legacy_name(opened) {
+            if keep_original {
+                return Err(format!("Slides has no writer for .{ext}, so {opened} cannot be kept in its own format"));
+            }
+            let twin = deckcraft_engine::cmd::file::pptx_beside(opened);
+            let twin = std::path::Path::new(&twin).file_name().map_or(twin.clone(), |n| n.to_string_lossy().into_owned());
+            let losses = vec![
+                format!("Slides has no writer for .{ext}, so it cannot keep the file in its older format"),
+                deckcraft_engine::cmd::file::legacy_read_note(opened),
+            ];
+            (twin, losses)
+        } else {
+            (opened.to_string(), Vec::new())
+        };
+        let bytes = deckcraft_engine::cmd::file::save_bytes(&d.doc, host_format(&name)).map_err(|e| e.to_string())?;
+        Ok(HostExport { name, bytes, losses })
+    }
+
     fn host_save_active(&mut self, as_copy: bool, copy_ext: &str) -> bool {
         let Some(save) = self.services.host_save.as_ref() else { return false };
         let legacy = self.legacy_source();
@@ -1598,13 +1649,7 @@ impl SlideApp {
             (Some((u, n)), None) if *u == uid && !as_copy => (n.clone(), false),
             _ => (format!("{}.{copy_ext}", d.title()), true),
         };
-        let ext = std::path::Path::new(&name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        let format = match ext.as_str() {
-            "potx" | "ppsx" => ext.as_str(),
-            "deckcraft" => "deckcraft",
-            _ => "pptx",
-        };
-        let bytes = match deckcraft_engine::cmd::file::save_bytes(&d.doc, format) {
+        let bytes = match deckcraft_engine::cmd::file::save_bytes(&d.doc, host_format(&name)) {
             Ok(b) => b,
             Err(e) => {
                 self.set_status(e.to_string());

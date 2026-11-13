@@ -148,6 +148,20 @@ impl eframe::App for WebShell {
                 ctx.request_repaint();
             }
         }
+        // The host's asks for the bytes: the presentation as it stands, with nothing committed or marked saved.
+        if let Some(bridge) = &self.bridge {
+            for (request, keep_original) in bridge.take_exports() {
+                let opened = bridge.opened().name;
+                match self.app.host_export(&opened, keep_original) {
+                    Ok(export) => {
+                        if let Err(e) = bridge.post_export(&export.name, &export.bytes, request, &export.losses) {
+                            log::warn!("Slides: the export could not be handed to the host: {e}");
+                        }
+                    }
+                    Err(e) => log::warn!("Slides: {opened} was not exported: {e}"),
+                }
+            }
+        }
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
