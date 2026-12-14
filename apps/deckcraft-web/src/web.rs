@@ -19,7 +19,7 @@ pub fn start() {
             log::error!("no document");
             return;
         };
-        let Some(canvas) = document.get_element_by_id(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) else {
+        let Some(canvas) = crate::carrier::canvas(CANVAS_ID) else {
             log::error!("missing <canvas id=\"{CANVAS_ID}\">");
             return;
         };
@@ -33,7 +33,10 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
-        let result = eframe::WebRunner::new()
+        let runner = eframe::WebRunner::new();
+        crate::carrier::keep(&runner);
+        crate::carrier::keep(&runner);
+        let result = runner
             .start(
                 canvas,
                 options,

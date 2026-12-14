@@ -31,6 +31,8 @@ mod export;
 #[cfg(target_arch = "wasm32")]
 mod collab;
 #[cfg(target_arch = "wasm32")]
+mod carrier;
+#[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(target_arch = "wasm32")]
 mod web;
