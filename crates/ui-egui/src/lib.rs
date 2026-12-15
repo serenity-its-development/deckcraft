@@ -171,6 +171,7 @@ fn is_presentation_name(lower: &str) -> bool {
         || lower.ends_with(".pptx")
         || lower.ends_with(".potx")
         || lower.ends_with(".ppsx")
+        || lower.ends_with(".odp")
         || deckcraft_engine::cmd::file::is_legacy_name(lower)
 }
 
